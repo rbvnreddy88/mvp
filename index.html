@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SDG Student Impact Platform</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .fade-in {
+            animation: fadeIn 0.5s ease-out;
+        }
+        .gradient-bg {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        .sdg-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 1rem;
+        }
+    </style>
+</head>
+<body class="bg-gray-50">
+    <div id="app" class="min-h-screen"></div>
+
+    <script>
+        const API_URL = 'http://localhost:3000/api'; // Change to your deployed backend URL
+        
+        // Check authentication
+        const token = localStorage.getItem('token');
+        const demoMode = localStorage.getItem('demoMode');
+        const user = JSON.parse(localStorage.getItem('user') || '{}');
+
+        if (!token && !demoMode) {
+            window.location.href = 'login.html';
+        }
+
+        // API Helper function
+        async function apiCall(endpoint, options = {}) {
+            if (demoMode) {
+                // Return mock data for demo mode
+                return null;
+            }
+
+            const headers = {
+                'Content-Type': 'application/json',
+                ...(token && { 'Authorization': `Bearer ${token}` })
+            };
+
+            const response = await fetch(`${API_URL}${endpoint}`, {
+                ...options,
+                headers: { ...headers, ...options.headers }
+            });
+
+            if (response.status === 401) {
+                // Token expired
+                localStorage.clear();
+                window.location.href = 'login.html';
+                return;
+            }
+
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.error || 'API call failed');
+            }
+
+            return data;
+        }
+
+        // State Management
+        const state = {
+            currentStep: 'grade',
+            studentData: {
+                grade: user.grade || null,
+                sdgGoal: null,
+                state: null,
+                district: null,
+                selectedProblem: null,
+                projectProgress: [],
+                projectComplete: false
+            },
+            problems: [],
+            analysis: null,
+            loading: false
+        };
+
+        // UN SDG Goals
+        const sdgGoals = [
+            { id: 1, name: "No Poverty", color: "#E5243B", icon: "💰" },
+            { id: 2, name: "Zero Hunger", color: "#DDA63A", icon: "🌾" },
+            { id: 3, name: "Good Health and Well-being", color: "#4C9F38", icon: "❤️" },
+            { id: 4, name: "Quality Education", color: "#C5192D", icon: "📚" },
+            { id: 5, name: "Gender Equality", color: "#FF3A21", icon: "⚖️" },
+            { id: 6, name: "Clean Water and Sanitation", color: "#26BDE2", icon: "💧" },
+            { id: 7, name: "Affordable and Clean Energy", color: "#FCC30B", icon: "⚡" },
+            { id: 8, name: "Decent Work and Economic Growth", color: "#A21942", icon: "💼" },
+            { id: 9, name: "Industry, Innovation and Infrastructure", color: "#FD6925", icon: "🏗️" },
+            { id: 10, name: "Reduced Inequalities", color: "#DD1367", icon: "📊" },
+            { id: 11, name: "Sustainable Cities and Communities", color: "#FD9D24", icon: "🏙️" },
+            { id: 12, name: "Responsible Consumption and Production", color: "#BF8B2E", icon: "♻️" },
+            { id: 13, name: "Climate Action", color: "#3F7E44", icon: "🌍" },
+            { id: 14, name: "Life Below Water", color: "#0A97D9", icon: "🐠" },
+            { id: 15, name: "Life on Land", color: "#56C02B", icon: "🌳" },
+            { id: 16, name: "Peace, Justice and Strong Institutions", color: "#00689D", icon: "⚖️" },
+            { id: 17, name: "Partnerships for the Goals", color: "#19486A", icon: "🤝" }
+        ];
+
+        // Indian States and Districts
+        const indianStates = {
+            "Tamil Nadu": ["Chennai", "Coimbatore", "Madurai", "Tiruchirappalli", "Salem", "Tiruppur"],
+            "Karnataka": ["Bangalore", "Mysore", "Mangalore", "Hubli", "Belgaum"],
+            "Maharashtra": ["Mumbai", "Pune", "Nagpur", "Nashik", "Aurangabad"],
+            "Kerala": ["Thiruvananthapuram", "Kochi", "Kozhikode", "Thrissur", "Kollam"],
+            "Andhra Pradesh": ["Visakhapatnam", "Vijayawada", "Guntur", "Nellore", "Tirupati"],
+            "Delhi": ["Central Delhi", "North Delhi", "South Delhi", "East Delhi", "West Delhi"],
+            "Gujarat": ["Ahmedabad", "Surat", "Vadodara", "Rajkot"],
+            "Haryana": ["Gurugram", "Faridabad", "Panipat"],
+            "Karnataka": ["Bengaluru Urban", "Mysuru", "Mangaluru", "Hubballi"],
+            "Kerala": ["Thiruvananthapuram", "Kochi", "Kozhikode", "Thrissur"],
+            "Madhya Pradesh": ["Bhopal", "Indore", "Jabalpur"],
+            "Maharashtra": ["Mumbai City", "Mumbai Suburban", "Pune", "Nagpur"],
+            "Odisha": ["Bhubaneswar", "Cuttack", "Rourkela"],
+            "Punjab": ["Ludhiana", "Amritsar", "Jalandhar"],
+            "Rajasthan": ["Jaipur", "Jodhpur", "Udaipur"],
+            "Tamil Nadu": ["Chennai", "Coimbatore", "Madurai", "Salem", "Thoothukudi", "Tiruchirappalli"],
+            "Telangana": ["Hyderabad", "Warangal", "Nizamabad"],
+            "Uttar Pradesh": ["Lucknow", "Kanpur", "Varanasi"],
+            "West Bengal": ["Kolkata", "Howrah", "Durgapur"],
+            "Puducherry": ["Puducherry", "Karaikal", "Mahe", "Yanam"]
+        };
+
+        // Fallback problem database for demo mode
+        const problemDatabase = {
+            "Tamil Nadu": {
+                "Tiruppur": {
+                    1: ["High cost of living affecting low-income families", "Lack of affordable housing for textile workers"],
+                    2: ["Malnutrition in children from textile worker families", "Food security issues in rural areas"],
+                    3: ["Respiratory issues due to textile industry pollution", "Limited healthcare access in peripheral areas"],
+                    6: ["Water pollution from textile dyeing units", "Groundwater depletion in industrial areas"],
+                    7: ["High energy consumption in textile mills", "Limited solar energy adoption"],
+                    12: ["Textile waste management challenges", "Chemical discharge from dyeing units"],
+                    13: ["Carbon emissions from textile industry", "Urban heat island effect"]
+                }
+            }
+        };
+
+        // Render Header with User Info
+        function renderHeader(showLogout = true) {
+            return `
+                <div class="bg-white shadow-md">
+                    <div class="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
+                        <div class="flex items-center space-x-3">
+                            <img src="logo.jpg" alt="Logo" class="w-10 h-10 rounded-lg">
+                            <div>
+                                <h2 class="text-lg font-bold text-gray-800">SDG Student Impact</h2>
+                                <p class="text-xs text-gray-600">Welcome, ${user.username || 'Student'}!</p>
+                            </div>
+                        </div>
+                        ${showLogout ? `
+                            <button onclick="logout()" 
+                                class="bg-red-500 text-white px-4 py-2 rounded-lg hover:bg-red-600 transition-colors text-sm font-semibold">
+                                Logout
+                            </button>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        }
+
+        // Render functions for each step
+        function renderGradeSelection() {
+            const grades = [6, 7, 8, 9, 10, 11, 12];
+            const preselectedGrade = state.studentData.grade;
+            
+            return `
+                ${renderHeader(true)}
+                <div class="min-h-screen gradient-bg flex items-center justify-center p-4">
+                    <div class="bg-white rounded-2xl shadow-2xl p-8 max-w-2xl w-full fade-in">
+                        <h1 class="text-4xl font-bold text-gray-800 mb-2 text-center">SDG Student Impact Platform</h1>
+                        <p class="text-gray-600 mb-8 text-center">Empowering students to solve real-world problems</p>
+                        
+                        <h2 class="text-2xl font-semibold text-gray-700 mb-6">
+                            ${preselectedGrade ? 'Confirm Your Grade' : 'Select Your Grade'}
+                        </h2>
+                        <div class="grid grid-cols-4 gap-4">
+                            ${grades.map(grade => `
+                                <button onclick="selectGrade(${grade})" 
+                                    class="bg-gradient-to-br ${preselectedGrade === grade ? 'from-green-500 to-emerald-600' : 'from-purple-500 to-indigo-600'} text-white p-6 rounded-xl hover:shadow-lg transform hover:scale-105 transition-all duration-200">
+                                    <div class="text-3xl font-bold">Grade</div>
+                                    <div class="text-5xl font-bold">${grade}</div>
+                                    ${preselectedGrade === grade ? '<div class="text-sm mt-2">✓ Current</div>' : ''}
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderSDGSelection() {
+            return `
+                ${renderHeader(true)}
+                <div class="min-h-screen bg-gray-50 p-4">
+                    <div class="max-w-6xl mx-auto fade-in">
+                        <div class="bg-white rounded-2xl shadow-lg p-8 mb-6">
+                            <h1 class="text-3xl font-bold text-gray-800 mb-2">Select a UN SDG Goal</h1>
+                            <p class="text-gray-600">Grade ${state.studentData.grade} | Choose the goal you're passionate about</p>
+                        </div>
+                        
+                        <div class="sdg-grid">
+                            ${sdgGoals.map(goal => `
+                                <button onclick="selectSDG(${goal.id})" 
+                                    class="bg-white rounded-xl p-6 shadow-md hover:shadow-xl transform hover:scale-105 transition-all duration-200 border-4"
+                                    style="border-color: ${goal.color}">
+                                    <div class="text-4xl mb-3">${goal.icon}</div>
+                                    <div class="font-semibold text-sm text-gray-800 leading-tight">${goal.name}</div>
+                                    <div class="text-xs text-gray-500 mt-2">Goal ${goal.id}</div>
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderLocationSelection() {
+            const selectedGoal = sdgGoals.find(g => g.id === state.studentData.sdgGoal);
+            return `
+                ${renderHeader(true)}
+                <div class="min-h-screen bg-gray-50 p-4">
+                    <div class="max-w-4xl mx-auto fade-in">
+                        <div class="bg-white rounded-2xl shadow-lg p-8 mb-6">
+                            <h1 class="text-3xl font-bold text-gray-800 mb-2">Select Your Location</h1>
+                            <p class="text-gray-600">Grade ${state.studentData.grade} | Goal: ${selectedGoal.name}</p>
+                        </div>
+                        
+                        <div class="bg-white rounded-xl shadow-lg p-8 space-y-6">
+                            <div>
+                                <label class="block text-lg font-semibold text-gray-700 mb-3">Select State</label>
+                                <select id="stateSelect" onchange="handleStateChange(this.value)" 
+                                    class="w-full p-4 border-2 border-gray-300 rounded-lg text-lg focus:border-purple-500 focus:outline-none">
+                                    <option value="">Choose a state...</option>
+                                    ${Object.keys(indianStates).map(state => `
+                                        <option value="${state}">${state}</option>
+                                    `).join('')}
+                                </select>
+                            </div>
+                            
+                            <div id="districtSection" class="hidden">
+                                <label class="block text-lg font-semibold text-gray-700 mb-3">Select District</label>
+                                <select id="districtSelect" onchange="handleDistrictChange(this.value)"
+                                    class="w-full p-4 border-2 border-gray-300 rounded-lg text-lg focus:border-purple-500 focus:outline-none">
+                                    <option value="">Choose a district...</option>
+                                </select>
+                            </div>
+                            
+                            <button id="analyzeBtn" onclick="analyzeProblems()" 
+                                class="hidden w-full bg-gradient-to-r from-purple-600 to-indigo-600 text-white py-4 px-6 rounded-lg text-lg font-semibold hover:shadow-lg transform hover:scale-105 transition-all duration-200">
+                                🔍 Analyze Local Problems with AI
+                            </button>
+                            
+                            <div id="loadingIndicator" class="hidden text-center py-4">
+                                <div class="inline-block animate-spin rounded-full h-12 w-12 border-t-4 border-b-4 border-purple-600"></div>
+                                <p class="mt-4 text-gray-600 font-semibold">AI is analyzing local problems...</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderProblemSelection() {
+            const selectedGoal = sdgGoals.find(g => g.id === state.studentData.sdgGoal);
+            return `
+                ${renderHeader(true)}
+                <div class="min-h-screen bg-gray-50 p-4">
+                    <div class="max-w-4xl mx-auto fade-in">
+                        <div class="bg-white rounded-2xl shadow-lg p-8 mb-6">
+                            <h1 class="text-3xl font-bold text-gray-800 mb-2">Local Problems Identified</h1>
+                            <p class="text-gray-600">${state.studentData.district}, ${state.studentData.state} | ${selectedGoal.name}</p>
+                        </div>
+                        
+                        <div class="bg-blue-50 border-l-4 border-blue-500 p-6 mb-6 rounded-r-lg">
+                            <p class="text-blue-800">
+                                <strong>🤖 AI Analysis:</strong> Based on your location and selected SDG goal, 
+                                we've identified the following critical problems that need attention.
+                            </p>
+                        </div>
+                        
+                        <div class="space-y-4">
+                            ${state.problems.map((problem, index) => `
+                                <div class="bg-white rounded-xl shadow-md p-6 hover:shadow-lg transition-shadow duration-200 cursor-pointer border-2 border-transparent hover:border-purple-500"
+                                    onclick="selectProblem('${problem.replace(/'/g, "\\'")}')">
+                                    <div class="flex items-start">
+                                        <div class="bg-purple-100 rounded-full p-3 mr-4">
+                                            <span class="text-2xl">${selectedGoal.icon}</span>
+                                        </div>
+                                        <div class="flex-1">
+                                            <h3 class="text-lg font-semibold text-gray-800 mb-2">Problem ${index + 1}</h3>
+                                            <p class="text-gray-600">${problem}</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderProjectTracking() {
+            const selectedGoal = sdgGoals.find(g => g.id === state.studentData.sdgGoal);
+            const progress = state.studentData.projectProgress.length;
+            const totalMilestones = 5;
+            const progressPercent = (progress / totalMilestones) * 100;
+            
+            return `
+                ${renderHeader(true)}
+                <div class="min-h-screen bg-gray-50 p-4">
+                    <div class="max-w-5xl mx-auto fade-in">
+                        <div class="bg-white rounded-2xl shadow-lg p-8 mb-6">
+                            <h1 class="text-3xl font-bold text-gray-800 mb-2">Project Tracker</h1>
+                            <p class="text-gray-600">${state.studentData.selectedProblem}</p>
+                        </div>
+                        
+                        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+                            <div class="bg-white rounded-xl shadow-md p-6">
+                                <div class="text-purple-600 font-semibold mb-2">Progress</div>
+                                <div class="text-3xl font-bold">${progress}/${totalMilestones}</div>
+                                <div class="text-gray-500 text-sm">Milestones</div>
+                            </div>
+                            <div class="bg-white rounded-xl shadow-md p-6">
+                                <div class="text-indigo-600 font-semibold mb-2">SDG Goal</div>
+                                <div class="text-2xl font-bold">${selectedGoal.name}</div>
+                                <div class="text-gray-500 text-sm">Goal ${selectedGoal.id}</div>
+                            </div>
+                            <div class="bg-white rounded-xl shadow-md p-6">
+                                <div class="text-green-600 font-semibold mb-2">Location</div>
+                                <div class="text-2xl font-bold">${state.studentData.district}</div>
+                                <div class="text-gray-500 text-sm">${state.studentData.state}</div>
+                            </div>
+                        </div>
+                        
+                        <div class="bg-white rounded-xl shadow-lg p-8 mb-6">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Project Milestones</h2>
+                            <div class="mb-6">
+                                <div class="flex justify-between text-sm mb-2">
+                                    <span class="font-semibold">Overall Progress</span>
+                                    <span class="font-semibold">${Math.round(progressPercent)}%</span>
+                                </div>
+                                <div class="w-full bg-gray-200 rounded-full h-4">
+                                    <div class="bg-gradient-to-r from-purple-500 to-indigo-600 h-4 rounded-full transition-all duration-500" 
+                                        style="width: ${progressPercent}%"></div>
+                                </div>
+                            </div>
+                            
+                            <div class="space-y-4">
+                                ${renderMilestones()}
+                            </div>
+                        </div>
+                        
+                        ${progress >= totalMilestones ? `
+                            <button onclick="submitProject()" 
+                                class="w-full bg-gradient-to-r from-green-500 to-emerald-600 text-white py-4 px-6 rounded-lg text-lg font-semibold hover:shadow-lg transform hover:scale-105 transition-all duration-200">
+                                ✅ Submit Project for AI Career Analysis
+                            </button>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderMilestones() {
+            const milestones = [
+                { id: 1, title: "Research & Planning", description: "Understand the problem and plan your approach" },
+                { id: 2, title: "Community Engagement", description: "Interview stakeholders and gather data" },
+                { id: 3, title: "Solution Design", description: "Design your innovative solution" },
+                { id: 4, title: "Implementation", description: "Execute your project plan" },
+                { id: 5, title: "Impact Measurement", description: "Measure and document your impact" }
+            ];
+            
+            return milestones.map(milestone => {
+                const completed = state.studentData.projectProgress.some(p => p.milestone === milestone.id);
+                const current = state.studentData.projectProgress.length === milestone.id - 1;
+                const progressData = state.studentData.projectProgress.find(p => p.milestone === milestone.id);
+                
+                return `
+                    <div class="flex items-start space-x-4 ${completed ? 'opacity-60' : ''}">
+                        <div class="flex-shrink-0">
+                            ${completed ? `
+                                <div class="w-12 h-12 bg-green-500 rounded-full flex items-center justify-center text-white text-xl">
+                                    ✓
+                                </div>
+                            ` : current ? `
+                                <div class="w-12 h-12 bg-purple-500 rounded-full flex items-center justify-center text-white text-xl font-bold">
+                                    ${milestone.id}
+                                </div>
+                            ` : `
+                                <div class="w-12 h-12 bg-gray-300 rounded-full flex items-center justify-center text-gray-600 text-xl font-bold">
+                                    ${milestone.id}
+                                </div>
+                            `}
+                        </div>
+                        <div class="flex-1">
+                            <h3 class="text-lg font-semibold text-gray-800">${milestone.title}</h3>
+                            <p class="text-gray-600 mb-3">${milestone.description}</p>
+                            ${!completed && current ? `
+                                <div class="space-y-3">
+                                    <textarea id="milestone-${milestone.id}" 
+                                        class="w-full p-3 border-2 border-purple-300 rounded-lg focus:border-purple-500 focus:outline-none" 
+                                        rows="3" 
+                                        placeholder="Describe what you did for this milestone..."></textarea>
+                                    <button onclick="completeMilestone(${milestone.id})" id="completeBtn-${milestone.id}"
+                                        class="bg-purple-600 text-white px-6 py-2 rounded-lg hover:bg-purple-700 transition-colors">
+                                        Complete Milestone
+                                    </button>
+                                </div>
+                            ` : completed ? `
+                                <div class="bg-green-50 p-3 rounded-lg mb-2">
+                                    <p class="text-sm text-gray-700">${progressData?.activity || ''}</p>
+                                </div>
+                                ${progressData?.feedback ? `
+                                    <div class="bg-blue-50 p-3 rounded-lg border-l-4 border-blue-500">
+                                        <p class="text-xs text-blue-800"><strong>🤖 AI Feedback:</strong> ${progressData.feedback}</p>
+                                    </div>
+                                ` : ''}
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderCareerAnalysis() {
+            return `
+                ${renderHeader(true)}
+                <div class="min-h-screen gradient-bg p-4 flex items-center justify-center">
+                    <div class="max-w-4xl w-full fade-in">
+                        <div class="bg-white rounded-2xl shadow-2xl p-8 mb-6">
+                            <h1 class="text-4xl font-bold text-gray-800 mb-2 text-center">🎓 AI Career Path Analysis</h1>
+                            <p class="text-gray-600 text-center">Based on your project journey and skills demonstrated</p>
+                        </div>
+                        
+                        <div class="bg-white rounded-2xl shadow-2xl p-8">
+                            <div id="analysisContent" class="space-y-6">
+                                <div class="text-center py-8">
+                                    <div class="inline-block animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-purple-600"></div>
+                                    <p class="mt-4 text-gray-600 font-semibold">AI is analyzing your journey and skills...</p>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="mt-6 text-center">
+                            <button onclick="restartJourney()" 
+                                class="bg-white text-purple-600 px-8 py-3 rounded-lg font-semibold hover:shadow-lg transition-all duration-200">
+                                Start New Project
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Event Handlers
+        function selectGrade(grade) {
+            state.studentData.grade = grade;
+            state.currentStep = 'sdg';
+            render();
+        }
+
+        function selectSDG(goalId) {
+            state.studentData.sdgGoal = goalId;
+            state.currentStep = 'location';
+            render();
+        }
+
+        function handleStateChange(stateName) {
+            state.studentData.state = stateName;
+            const districtSection = document.getElementById('districtSection');
+            const districtSelect = document.getElementById('districtSelect');
+            
+            if (stateName) {
+                districtSection.classList.remove('hidden');
+                districtSelect.innerHTML = '<option value="">Choose a district...</option>' +
+                    indianStates[stateName].map(d => `<option value="${d}">${d}</option>`).join('');
+            } else {
+                districtSection.classList.add('hidden');
+                document.getElementById('analyzeBtn').classList.add('hidden');
+            }
+        }
+
+        function handleDistrictChange(district) {
+            state.studentData.district = district;
+            if (district) {
+                document.getElementById('analyzeBtn').classList.remove('hidden');
+            }
+        }
+
+        async function analyzeProblems() {
+            const selectedGoal = sdgGoals.find(g => g.id === state.studentData.sdgGoal);
+            
+            // Show loading
+            document.getElementById('analyzeBtn').classList.add('hidden');
+            document.getElementById('loadingIndicator').classList.remove('hidden');
+
+            try {
+                if (demoMode) {
+                    // Demo mode fallback
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                    state.problems = getDemoProblems(
+                        state.studentData.state,
+                        state.studentData.district,
+                        state.studentData.sdgGoal
+                    );
+                } else {
+                    // Real AI call
+                    const data = await apiCall('/ai/analyze-problems', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            state: state.studentData.state,
+                            district: state.studentData.district,
+                            sdgGoal: state.studentData.sdgGoal,
+                            sdgGoalName: selectedGoal.name
+                        })
+                    });
+                    state.problems = data.problems;
+                }
+                
+                state.currentStep = 'problems';
+                render();
+            } catch (error) {
+                alert('Failed to analyze problems: ' + error.message);
+                document.getElementById('analyzeBtn').classList.remove('hidden');
+                document.getElementById('loadingIndicator').classList.add('hidden');
+            }
+        }
+
+        function getDemoProblems(stateName, district, sdgGoalId) {
+            const stateData = problemDatabase[stateName];
+            if (stateData && stateData[district] && stateData[district][sdgGoalId]) {
+                return stateData[district][sdgGoalId];
+            }
+            const goalName = sdgGoals.find(g => g.id === sdgGoalId).name;
+            return [
+                `Limited access to ${goalName.toLowerCase()} resources in ${district}`,
+                `Community awareness gap regarding ${goalName.toLowerCase()}`,
+                `Infrastructure challenges affecting ${goalName.toLowerCase()} in ${district}`
+            ];
+        }
+
+        function selectProblem(problem) {
+            state.studentData.selectedProblem = problem;
+            state.currentStep = 'tracking';
+            render();
+        }
+
+        async function completeMilestone(milestoneId) {
+            const textarea = document.getElementById(`milestone-${milestoneId}`);
+            const btn = document.getElementById(`completeBtn-${milestoneId}`);
+            const activity = textarea.value.trim();
+            
+            if (!activity) {
+                alert('Please describe what you did for this milestone');
+                return;
+            }
+
+            btn.disabled = true;
+            btn.textContent = 'Analyzing...';
+
+            try {
+                let analysis = { feedback: 'Great work!' };
+                
+                if (!demoMode) {
+                    // Real AI analysis
+                    const milestones = [
+                        "Research & Planning",
+                        "Community Engagement",
+                        "Solution Design",
+                        "Implementation",
+                        "Impact Measurement"
+                    ];
+                    
+                    analysis = await apiCall('/ai/analyze-milestone', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            milestoneTitle: milestones[milestoneId - 1],
+                            activity: activity,
+                            problem: state.studentData.selectedProblem
+                        })
+                    });
+                }
+                
+                state.studentData.projectProgress.push({
+                    milestone: milestoneId,
+                    activity: activity,
+                    timestamp: new Date().toISOString(),
+                    ...analysis
+                });
+                
+                render();
+            } catch (error) {
+                alert('Failed to analyze milestone: ' + error.message);
+                btn.disabled = false;
+                btn.textContent = 'Complete Milestone';
+            }
+        }
+
+        async function submitProject() {
+            state.studentData.projectComplete = true;
+            state.currentStep = 'analysis';
+            render();
+            
+            // Perform AI career analysis
+            setTimeout(async () => {
+                try {
+                    let careerHTML;
+                    
+                    if (demoMode) {
+                        // Demo analysis
+                        await new Promise(resolve => setTimeout(resolve, 2000));
+                        careerHTML = generateDemoCareerAnalysis();
+                    } else {
+                        // Real AI analysis
+                        const skillsProfile = analyzeOverallSkills();
+                        const data = await apiCall('/ai/career-prediction', {
+                            method: 'POST',
+                            body: JSON.stringify({
+                                skillsProfile: skillsProfile,
+                                problem: state.studentData.selectedProblem,
+                                sdgGoal: sdgGoals.find(g => g.id === state.studentData.sdgGoal).name,
+                                projectActivities: state.studentData.projectProgress.map(p => ({
+                                    milestone: p.milestone,
+                                    activity: p.activity
+                                }))
+                            })
+                        });
+                        
+                        careerHTML = generateCareerHTML(data.careerPaths);
+                    }
+                    
+                    document.getElementById('analysisContent').innerHTML = careerHTML;
+                    
+                    // Save project to backend
+                    if (!demoMode) {
+                        await apiCall('/projects/save', {
+                            method: 'POST',
+                            body: JSON.stringify(state.studentData)
+                        });
+                    }
+                } catch (error) {
+                    document.getElementById('analysisContent').innerHTML = `
+                        <div class="text-center p-8">
+                            <p class="text-red-600">Failed to generate career analysis: ${error.message}</p>
+                            <button onclick="submitProject()" class="mt-4 bg-purple-600 text-white px-6 py-2 rounded-lg">
+                                Try Again
+                            </button>
+                        </div>
+                    `;
+                }
+            }, 1000);
+        }
+
+        function analyzeOverallSkills() {
+            const allSkills = {};
+            state.studentData.projectProgress.forEach(progress => {
+                ['research', 'social', 'creative', 'technical', 'analytical'].forEach(skill => {
+                    if (progress[skill]) {
+                        allSkills[skill] = (allSkills[skill] || 0) + progress[skill];
+                    }
+                });
+            });
+            return allSkills;
+        }
+
+        function generateCareerHTML(careerPaths) {
+            return `
+                <div class="space-y-6">
+                    <div class="bg-blue-50 border-l-4 border-blue-500 p-6 rounded-r-lg">
+                        <h3 class="font-bold text-blue-900 mb-2">Project Summary</h3>
+                        <p class="text-blue-800"><strong>Problem Addressed:</strong> ${state.studentData.selectedProblem}</p>
+                        <p class="text-blue-800"><strong>Location:</strong> ${state.studentData.district}, ${state.studentData.state}</p>
+                        <p class="text-blue-800"><strong>SDG Goal:</strong> ${sdgGoals.find(g => g.id === state.studentData.sdgGoal).name}</p>
+                    </div>
+                    
+                    <div>
+                        <h3 class="text-2xl font-bold text-gray-800 mb-4">🤖 AI-Generated Career Paths</h3>
+                        <p class="text-gray-600 mb-6">Based on your project activities and demonstrated skills:</p>
+                        ${careerPaths.map((path, index) => `
+                            <div class="bg-gradient-to-r from-purple-50 to-indigo-50 rounded-xl p-6 border-2 ${index === 0 ? 'border-purple-500' : 'border-gray-200'} mb-4">
+                                <div class="flex items-center mb-4">
+                                    <div class="text-4xl mr-4">${path.icon || '🎯'}</div>
+                                    <div>
+                                        <h3 class="text-xl font-bold text-gray-800">${index === 0 ? '🏆 Top Match: ' : ''}${path.field}</h3>
+                                        <div class="text-sm text-gray-600">Match: ${path.matchPercentage || 90}%</div>
+                                    </div>
+                                </div>
+                                <p class="text-gray-700 mb-3">${path.matchReason}</p>
+                                <div class="mb-3">
+                                    <div class="text-sm font-semibold text-gray-700 mb-2">Recommended Roles:</div>
+                                    <div class="flex flex-wrap gap-2">
+                                        ${path.roles.map(role => `
+                                            <span class="bg-white px-3 py-1 rounded-full text-sm text-gray-700 border border-gray-300">${role}</span>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                                ${path.nextSteps ? `
+                                    <div>
+                                        <div class="text-sm font-semibold text-gray-700 mb-2">Next Steps:</div>
+                                        <ul class="text-sm text-gray-700 space-y-1">
+                                            ${path.nextSteps.map(step => `<li>• ${step}</li>`).join('')}
+                                        </ul>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `).join('')}
+                    </div>
+                    
+                    <div class="bg-green-50 border-l-4 border-green-500 p-6 rounded-r-lg">
+                        <h3 class="font-bold text-green-900 mb-2">🎯 Next Steps</h3>
+                        <ul class="text-green-800 space-y-2">
+                            <li>✓ Explore courses and certifications in your top career paths</li>
+                            <li>✓ Connect with mentors in these fields</li>
+                            <li>✓ Continue working on SDG-related projects to build your portfolio</li>
+                            <li>✓ Consider internships aligned with your strengths</li>
+                        </ul>
+                    </div>
+                </div>
+            `;
+        }
+
+        function generateDemoCareerAnalysis() {
+            const demoCareer = [
+                {
+                    field: "Social Impact & Development",
+                    icon: "🤝",
+                    matchReason: "Your strong community engagement and problem-solving skills align perfectly with social development work.",
+                    roles: ["Community Development Officer", "NGO Program Manager", "Social Entrepreneur"],
+                    nextSteps: ["Take online courses in social entrepreneurship", "Volunteer with local NGOs", "Network with social workers"],
+                    matchPercentage: 95
+                },
+                {
+                    field: "Environmental Science",
+                    icon: "🌍",
+                    matchReason: "Your focus on SDG goals and analytical approach shows aptitude for environmental work.",
+                    roles: ["Environmental Consultant", "Sustainability Analyst", "Climate Action Coordinator"],
+                    nextSteps: ["Study environmental science fundamentals", "Join environmental clubs", "Participate in clean-up drives"],
+                    matchPercentage: 88
+                }
+            ];
+            return generateCareerHTML(demoCareer);
+        }
+
+        function logout() {
+            localStorage.clear();
+            window.location.href = 'login.html';
+        }
+
+        function restartJourney() {
+            state.currentStep = 'grade';
+            state.studentData = {
+                grade: user.grade || null,
+                sdgGoal: null,
+                state: null,
+                district: null,
+                selectedProblem: null,
+                projectProgress: [],
+                projectComplete: false
+            };
+            state.problems = [];
+            state.analysis = null;
+            render();
+        }
+
+        // Main Render Function
+        function render() {
+            const app = document.getElementById('app');
+            
+            switch(state.currentStep) {
+                case 'grade':
+                    app.innerHTML = renderGradeSelection();
+                    break;
+                case 'sdg':
+                    app.innerHTML = renderSDGSelection();
+                    break;
+                case 'location':
+                    app.innerHTML = renderLocationSelection();
+                    break;
+                case 'problems':
+                    app.innerHTML = renderProblemSelection();
+                    break;
+                case 'tracking':
+                    app.innerHTML = renderProjectTracking();
+                    break;
+                case 'analysis':
+                    app.innerHTML = renderCareerAnalysis();
+                    break;
+            }
+        }
+
+        // Initial render
+        render();
+    </script>
+</body>
+</html>
